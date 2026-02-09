@@ -17,15 +17,15 @@ transforms:
     inputs: [http_logs]
     source: |
       # Strip trailing newline from .log field
-      .log = trim_end(.log, "\n")
+      .log = replace(string!(.log), r'\n$', "")
       
       # Save original log content before potential parsing
-      original_log = string!(.log)
+      original_log = string(.log)
       
-      # Check if .log starts with "{" after trimming (simple JSON detection)
+      # Check if .log starts with "{" (simple JSON detection)
       # Only parse if it looks like JSON starts at the beginning
-      log_trimmed = trim(.log)
-      is_json_candidate = starts_with(log_trimmed, "{")
+      # Use regex to match start of string (after optional whitespace) followed by "{"
+      is_json_candidate = match(.log, r'^\s*\{')
       
       if is_json_candidate {
         # Attempt to parse .log as JSON
@@ -33,7 +33,7 @@ transforms:
         
         if err == null && is_object(parsed) {
           # Parse succeeded - merge parsed fields into event at top-level
-          . = merge(., parsed)
+          . = merge!(., parsed)
           
           # Set .message to parsed message if present, else use original log content
           .message = if exists(.message) { .message } else { original_log }
@@ -78,8 +78,6 @@ sinks:
     default_api_key: "${DD_API_KEY}"
     site: "${DD_SITE:-datadoghq.com}"
     compression: gzip
-    encoding:
-      codec: json
     batch:
       max_events: 1000
       timeout_secs: 5
