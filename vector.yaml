@@ -1,0 +1,85 @@
+sources:
+  http_logs:
+    type: http_server
+    address: "0.0.0.0:${VECTOR_PORT:-8080}"
+    # Note: Not restricting method to allow GET requests for health checks
+    # GET requests (health checks) won't have bodies, so they won't create log events
+    # but will return 200 OK. POST requests with JSON bodies will be processed as logs.
+    decoding:
+      codec: json
+    framing:
+      method: bytes
+
+transforms:
+  # Parse nested JSON from Docker json-file log envelope
+  parse_nested_json:
+    type: remap
+    inputs: [http_logs]
+    source: |
+      # Strip trailing newline from .log field
+      .log = trim_end(.log, "\n")
+      
+      # Save original log content before potential parsing
+      original_log = string!(.log)
+      
+      # Check if .log starts with "{" after trimming (simple JSON detection)
+      # Only parse if it looks like JSON starts at the beginning
+      log_trimmed = trim(.log)
+      is_json_candidate = starts_with(log_trimmed, "{")
+      
+      if is_json_candidate {
+        # Attempt to parse .log as JSON
+        parsed, err = parse_json(.log)
+        
+        if err == null && is_object(parsed) {
+          # Parse succeeded - merge parsed fields into event at top-level
+          . = merge(., parsed)
+          
+          # Set .message to parsed message if present, else use original log content
+          .message = if exists(.message) { .message } else { original_log }
+          
+          # If parsed object has timestamp, parse and set as event timestamp
+          if exists(.timestamp) {
+            # Try to parse timestamp - Vector expects RFC3339 or Unix timestamp
+            # parse_timestamp supports various formats including RFC3339
+            parsed_timestamp, ts_err = parse_timestamp(.timestamp, format: "%+")
+            if ts_err == null {
+              .timestamp = parsed_timestamp
+            }
+          }
+          
+          # Remove original .log field to avoid duplication
+          del(.log)
+        } else {
+          # Parse failed - treat as plain text
+          .message = original_log
+          del(.log)
+        }
+      } else {
+        # Not a JSON candidate - treat as plain text
+        .message = original_log
+        del(.log)
+      }
+      
+      # Preserve .stream and .time from Docker envelope
+      # (these are already at top-level, no action needed)
+
+sinks:
+  # Uncomment below for local debugging (shows processed logs in container output)
+  # console_debug:
+  #   type: console
+  #   inputs: [parse_nested_json]
+  #   encoding:
+  #     codec: json
+
+  datadog:
+    type: datadog_logs
+    inputs: [parse_nested_json]
+    default_api_key: "${DD_API_KEY}"
+    site: "${DD_SITE:-datadoghq.com}"
+    compression: gzip
+    encoding:
+      codec: json
+    batch:
+      max_events: 1000
+      timeout_secs: 5
