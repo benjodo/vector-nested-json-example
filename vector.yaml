@@ -33,7 +33,25 @@ transforms:
         
         if err == null && is_object(parsed) {
           # Parse succeeded - merge parsed fields into event at top-level
+          # merge! preserves all fields from both the event and parsed JSON
           . = merge!(., parsed)
+          
+          # Promote common Datadog fields from nested dd object to top-level
+          # Datadog expects these fields at the root level for proper indexing
+          # After merge!, dd object is at .dd, so we can promote its fields
+          if exists(.dd) && is_object(.dd) {
+            if exists(.dd.service) && !exists(.service) { .service = .dd.service }
+            if exists(.dd.env) && !exists(.env) { .env = .dd.env }
+            if exists(.dd.version) && !exists(.version) { .version = .dd.version }
+            # Preserve dd object for trace_id, span_id, etc. (already merged)
+          }
+          
+          # Ensure top-level fields are preserved if they exist directly in parsed JSON
+          # (already handled by merge!, but being explicit for clarity)
+          if exists(parsed.host) { .host = parsed.host }
+          if exists(parsed.service) { .service = parsed.service }
+          if exists(parsed.env) { .env = parsed.env }
+          if exists(parsed.version) { .version = parsed.version }
           
           # Set .message to parsed message if present, else use original log content
           .message = if exists(.message) { .message } else { original_log }
@@ -73,6 +91,8 @@ sinks:
   #     codec: json
 
   datadog:
+    # Note: Datadog sink preserves all top-level fields by default
+    # If fields are being stripped, ensure they're at the top level after transform
     type: datadog_logs
     inputs: [parse_nested_json]
     default_api_key: "${DD_API_KEY}"
